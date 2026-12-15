@@ -36,9 +36,6 @@ The same public 100 MB test files, downloaded with 1 and then 20 connections, tw
 | --- | ---: | ---: | ---: |
 | Singapore ([Vultr](https://sgp-ping.vultr.com/)) | 55.5 s (95.7 / 15.4) | **9.1 s** (7.6 / 10.6) | **6.1×** |
 | Tokyo ([Vultr](https://hnd-jp-ping.vultr.com/)) | 68.8 s (78.1 / 59.6) | **13.4 s** (11.3 / 15.5) | **5.1×** |
-| Sydney ([Vultr](https://syd-au-ping.vultr.com/)) | 23.6 s (10.5 / 36.6) | **12.9 s** (10.4 / 15.4) | **1.8×** |
-| Helsinki ([Hetzner](https://hel1-speed.hetzner.com/)) | 2.8 s (2.6 / 3.0) | 2.8 s (2.4 / 3.1) | 1.0× |
-| London ([thinkbroadband](https://www.thinkbroadband.com/download)) | 2.6 s (2.6 / 2.5) | 2.7 s (3.0 / 2.5) | 1.0× |
 
 ```mermaid
 xychart-beta
