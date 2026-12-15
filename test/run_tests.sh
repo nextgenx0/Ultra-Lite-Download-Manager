@@ -32,6 +32,8 @@ check "no range support"      /norange.bin  20 OK
 check "no length (unsized)"   /chunked.bin  20 OK
 check "drops mid-part, resumes" /flaky.bin  20 OK
 check "server caps at 4 (503s)" /limited.bin 20 OK
+check "server allows 1, says 429" /busy.bin 20 OK
+check "5 requests, then 1 per 10 s (429)" /ratelimit.bin 20 OK
 check "redirect"              /redir        8  OK
 check "404 reported"          /404          20 "FAIL The server replied HTTP 404"
 out=$(wine ../build/litedl-test.exe "http://127.0.0.1:$PORT/cd/x" "Z:$T/out.bin" 4 | tr -d '\r')

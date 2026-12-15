@@ -6,15 +6,17 @@
 
 **An ultra-lite download manager for Windows that splits a file across up to 50 connections.**
 
-One 260 KB `.exe`. No installer, no runtime, no dependencies, no telemetry.
+One 261 KB `.exe`. No installer, no runtime, no dependencies, no telemetry.
 
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0A5AD8)](#requirements)
-[![Size](https://img.shields.io/badge/exe-260%20KB-3BD11F)](#download)
+[![Size](https://img.shields.io/badge/exe-261%20KB-3BD11F)](#download)
 [![Language](https://img.shields.io/badge/written%20in-C%20%2B%20Win32-061230)](#how-it-works)
 [![Dependencies](https://img.shields.io/badge/dependencies-none-3BD11F)](#how-it-works)
 [![License](https://img.shields.io/badge/license-MIT-0A5AD8)](LICENSE)
 
-<img src="docs/screenshots/hero.png" alt="UL Download Manager in light and dark mode" width="100%">
+<img src="docs/screenshots/best.png" alt="UL Download Manager: 100 MB from Tokyo in 8 s at 12.8 MB/s over 20 connections" width="600">
+
+<sub>A real download: 100 MB from a public test server in Tokyo, 20 connections.</sub>
 
 </div>
 
@@ -22,51 +24,44 @@ One 260 KB `.exe`. No installer, no runtime, no dependencies, no telemetry.
 
 ## Why
 
-Plenty of servers cap the speed of each connection, not the total. A normal browser download uses one connection, so it
-gets one share. UL Download Manager asks for the file in parts, all at the same time, and writes each part straight into
-its place in the file. On a capped server that turns 32 seconds into under 2.
+A single connection to a distant server is slow, however fast your line is: each one is held back by the round trip
+and by any per-connection limit on the server. UL Download Manager asks for the file in parts, all at the same time,
+and writes each part straight into its place in the file.
 
-## 1 connection vs 20
+## Real results: 1 connection vs 20
 
-The same 20 MB file from a server that limits every connection to about 0.6 MB/s, in the real app:
+The same public 100 MB test files, downloaded with 1 and then 20 connections, twice each:
 
-<table>
-<tr>
-<th width="50%">1 connection</th>
-<th width="50%">20 connections</th>
-</tr>
-<tr>
-<td><img src="docs/screenshots/one-connection.png" alt="1 connection: about 0.6 MB/s, about half a minute left"></td>
-<td><img src="docs/screenshots/twenty-connections.png" alt="20 connections: over 10 MB/s, about a second left"></td>
-</tr>
-</table>
-
-### Measured
-
-| Test | 1 connection | 20 connections | Speed-up |
+| Server | 1 connection | 20 connections | Speed-up |
 | --- | ---: | ---: | ---: |
-| 20 MB, server caps each connection at ~0.6 MB/s | 32.1 s (0.62 MB/s) | **1.7 s (11.8 MB/s)** | **18.9×** |
-| 100 MB public test file ([thinkbroadband](https://www.thinkbroadband.com/download), UK), average of 3 runs | 1.03 s (97 MB/s) | **0.66 s (152 MB/s)** | **1.6×** |
+| Singapore ([Vultr](https://sgp-ping.vultr.com/)) | 55.5 s (95.7 / 15.4) | **9.1 s** (7.6 / 10.6) | **6.1×** |
+| Tokyo ([Vultr](https://hnd-jp-ping.vultr.com/)) | 68.8 s (78.1 / 59.6) | **13.4 s** (11.3 / 15.5) | **5.1×** |
+| Sydney ([Vultr](https://syd-au-ping.vultr.com/)) | 23.6 s (10.5 / 36.6) | **12.9 s** (10.4 / 15.4) | **1.8×** |
+| Helsinki ([Hetzner](https://hel1-speed.hetzner.com/)) | 2.8 s (2.6 / 3.0) | 2.8 s (2.4 / 3.1) | 1.0× |
+| London ([thinkbroadband](https://www.thinkbroadband.com/download)) | 2.6 s (2.6 / 2.5) | 2.7 s (3.0 / 2.5) | 1.0× |
 
 ```mermaid
 xychart-beta
-    title "20 MB from a per-connection-capped server (seconds, lower is better)"
-    x-axis ["1 connection", "20 connections"]
-    y-axis "seconds" 0 --> 35
-    bar [32.1, 1.7]
+    title "100 MB from Tokyo and Singapore (average seconds, lower is better)"
+    x-axis ["Tokyo, 1", "Tokyo, 20", "Singapore, 1", "Singapore, 20"]
+    y-axis "seconds" 0 --> 70
+    bar [68.8, 13.4, 55.5, 9.1]
 ```
 
-<sub>Measured 2026-12-15 with the download engine's test build (`build/litedl-test.exe`) on a datacenter server with a
-very fast link, which is why a single connection already does well on the public file. Runs alternated 1 and 20
-connections. Every download was checked byte for byte. Your numbers depend on your line and the server; the gain is
-largest on slow or capped servers and smallest when one connection already fills your line. Script:
-[`test/bench.sh`](test/bench.sh).</sub>
+<sub>Measured 2026-12-15 from a server in Europe with a fast datacenter link, using the download engine's test build
+and [`test/bench.sh`](test/bench.sh). Runs alternated 1 and 20 connections; every download completed in full. Times
+vary with the route and the time of day, so both runs are shown. Nearby servers are already fast over one connection
+from a datacenter, so 20 make no difference there; far-away servers are where they pay off. Hetzner limits how often a
+client may open requests (it answers `429`): UL Download Manager keeps the first request open and lets connections that
+got in carry the parts the server refused, so 20 connections are never slower than one there.</sub>
 
 ## Features
 
 - **1 to 50 connections**, 20 by default. Small files use fewer, as no part is smaller than 256 KB.
 - **Picks the file name** from the server (`Content-Disposition`, including UTF-8 names such as `résumé.pdf`) or the
   link, then shows the normal Windows *Save as* dialog, starting in your Downloads folder.
+- **Copes with servers that limit connections.** When a server turns some connections away (`429`, `503`), the
+  connections it accepted carry on into those parts on the same stream, with no extra requests.
 - **Keeps going when connections drop.** Each part resumes from its last byte, up to 8 tries with back-off, so a flaky
   server or a `503 busy` does not end the download.
 - **Works with any server.** If a server cannot send parts, it falls back to one connection and says so. Downloads with
@@ -80,15 +75,6 @@ largest on slow or capped servers and smallest when one connection already fills
   mouse wheel change the connection count.
 - **Screen reader friendly**: every control has a name and the progress bar reports its value.
 
-<details>
-<summary><b>More screenshots</b></summary>
-
-| | |
-| --- | --- |
-| ![Ready, light](docs/screenshots/light-idle.png) | ![Done, light](docs/screenshots/light-done.png) |
-| ![Downloading at 150 % scale](docs/screenshots/light-downloading-150.png) | ![Failed, dark](docs/screenshots/dark-error.png) |
-
-</details>
 
 ## Download
 
@@ -111,19 +97,21 @@ Windows 10 (version 1607 or later) or Windows 11, 64-bit.
 ## How it works
 
 ```
-                ┌───────────── probe: GET bytes=0-0 ─────────────┐
+                ┌─── first request: GET bytes=0- (kept open) ────┐
  link ──► WinHTTP                                                 ▼
                 206 + Content-Range: size known, parts allowed    200: one connection
                          │
                          ▼
-     pre-sized sparse file ◄── part 1 ── connection 1   (Range: bytes=0-1048575)
-                           ◄── part 2 ── connection 2   (Range: bytes=1048576-…)
+     pre-sized sparse file ◄── part 1 ── connection 1   (the first request, still streaming)
+                           ◄── part 2 ── connection 2   (Range: bytes=5242880-)
                            ◄── …
                            ◄── part N ── connection N   each part writes at its own offset,
-                                                        resumes from its last byte if dropped
+                                                        resumes from its last byte if dropped, and
+                                                        runs on into the next part if the server
+                                                        turned that part's connection away
 ```
 
-- Plain **C and the Win32 API**: one source file, [`litedl.c`](litedl.c), about 1,200 lines.
+- Plain **C and the Win32 API**: one source file, [`litedl.c`](litedl.c), about 1,300 lines.
 - Networking is Windows' own **WinHTTP**: HTTPS, redirects, system proxy settings and TLS 1.2/1.3 come from Windows.
 - The file is created at full size as a **sparse file**, so a part far into the file never waits for Windows to fill
   the gap with zeros.
@@ -157,12 +145,14 @@ every downloaded byte:
 | No `Content-Length` | reads to the end with 1 connection |
 | Connections dropped mid-part | every part resumes; file identical |
 | Server refuses more than 4 connections (`503`) | retries until done; file identical |
+| Server allows 1 connection at a time (`429`) | completes; file identical |
+| Burst of 5 requests, then 1 per 10 s (`429`), like Hetzner | completes; file identical |
 | Redirect | followed |
 | `404` | reported as "The server replied HTTP 404."; no file left behind |
 | UTF-8 file name in `Content-Disposition` | `résumé.pdf` |
 
-`test/gui_shots.sh` drives the real window under Wine at 100 % and 150 % scale, in light and dark, and takes the
-screenshots in this README.
+`test/gui_shots.sh` drives the real window under Wine at 100 % and 150 % scale, in light and dark, against a real
+public test file, and takes the screenshot in this README.
 
 ## Be polite
 

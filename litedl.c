@@ -28,10 +28,14 @@
 #define URL_MAX 4096
 #define BUF_SIZE (64 * 1024)
 
-typedef struct { LONG64 pos, end; } Seg;   // end is inclusive; -1 = read until the server stops
+// One part of the file. end is inclusive (-1 = read until the server stops). A connection that reaches its end takes
+// over the next part if that part's connection was turned away (see absorb_next), so end can grow and a part can
+// become empty.
+typedef struct { LONG64 start, pos, end; volatile LONG live, refused; } Seg;
 
 static struct {
   HINTERNET ses;
+  HINTERNET probeCon, probeReq;   // the first request, kept open: it becomes connection 1
   WCHAR host[256], path[URL_MAX];
   INTERNET_PORT port;
   BOOL https, ranges, probed;
@@ -40,6 +44,8 @@ static struct {
   WCHAR name[MAX_PATH], file[MAX_PATH * 2], err[300];
   volatile LONG stop, errSet;
   volatile LONG64 done;
+  volatile LONG64 lastByte;     // GetTickCount64() of the latest write by any connection
+  volatile LONG slots;          // parts finished and not yet claimed by a connection the server turned away
   Seg seg[MAX_CONN];
 } dl;
 
@@ -141,12 +147,21 @@ static void pick_name(HINTERNET r) {
   if (!dl.name[0]) wcscpy(dl.name, L"download");
 }
 
-// Ask for byte 0 only: a 206 reply tells us the size and that ranges work.
+static void probe_release(void) {
+  HINTERNET r = InterlockedExchangePointer((PVOID *)&dl.probeReq, NULL);
+  HINTERNET c = InterlockedExchangePointer((PVOID *)&dl.probeCon, NULL);
+  if (r) WinHttpCloseHandle(r);
+  if (c) WinHttpCloseHandle(c);
+}
+
+// Ask for the whole file as a range: a 206 reply gives the size and shows that parts work. The reply's body is not
+// thrown away: the request stays open and the first connection reads part 1 from it, without asking again.
 static DWORD WINAPI probe_thread(void *hwnd) {
   DWORD status = 0;
   dl.probed = FALSE;
+  probe_release();
   HINTERNET con = WinHttpConnect(dl.ses, dl.host, dl.port, 0);
-  HINTERNET r = con ? open_req(con, 0, 0, &status) : NULL;
+  HINTERNET r = con ? open_req(con, 0, -1, &status) : NULL;
   if (!r) fail_code(GetLastError(), 0);
   else if (status != 200 && status != 206) fail_code(0, status);
   else {
@@ -165,6 +180,7 @@ static DWORD WINAPI probe_thread(void *hwnd) {
       dl.total = _wcstoi64(buf, NULL, 10);
     pick_name(r);
     dl.probed = TRUE;
+    if (status == (dl.ranges ? 206u : 200u)) { dl.probeReq = r; dl.probeCon = con; r = con = NULL; }
   }
   if (r) WinHttpCloseHandle(r);
   if (con) WinHttpCloseHandle(con);
@@ -174,36 +190,111 @@ static DWORD WINAPI probe_thread(void *hwnd) {
 
 static void nap(DWORD ms) { for (DWORD t = 0; t < ms && !dl.stop; t += 100) Sleep(100); }
 
+#ifdef LITEDL_TEST   // test build: LITEDL_LOG=1 prints per-connection events
+#define LOG(...) do { if (getenv("LITEDL_LOG")) { fprintf(stderr, "%6llu ", GetTickCount64() % 1000000); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
+#else
+#define LOG(...) do { } while (0)
+#endif
+
+static CRITICAL_SECTION g_seglock;   // guards part boundaries (start/end/live) across connections
+
+static BOOL part_done(const Seg *s) { return s->end >= 0 && s->pos > s->end; }
+
+// With the lock held, when a connection reaches the end of its part: if the next part has not started because the
+// server turned its connection away, keep streaming into it. The request
+// was open-ended, so this needs no new request, which matters on servers that limit how often a client may ask.
+static void absorb_next(Seg *s) {
+  for (Seg *n = s + 1; n < dl.seg + dl.nseg; n++) {
+    if (n->end < n->start) continue;   // already taken over by this connection
+    if (n->refused && !n->live && n->pos == n->start) { LOG("part %d takes over part %d", (int)(s - dl.seg), (int)(n - dl.seg)); s->end = n->end; n->end = n->start - 1; }
+    else LOG("part %d stops: part %d is %s", (int)(s - dl.seg), (int)(n - dl.seg), n->live ? "live" : part_done(n) ? "done" : n->refused ? "partly done" : "still connecting");
+    return;
+  }
+}
+
 static DWORD WINAPI seg_thread(void *p) {
   Seg *s = p;
   int tries = 0;
+  HINTERNET first = NULL, firstCon = NULL;
   BYTE *buf = HeapAlloc(GetProcessHeap(), 0, BUF_SIZE);
   HANDLE f = CreateFileW(dl.file, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
                          OPEN_EXISTING, 0, NULL);
   HINTERNET con = WinHttpConnect(dl.ses, dl.host, dl.port, 0);
   if (!buf || f == INVALID_HANDLE_VALUE || !con) { fail(L"Could not open the file or connection."); goto out; }
   DWORD want = dl.ranges ? 206 : 200;
-  while (!dl.stop && (s->end < 0 || s->pos <= s->end)) {
-    DWORD status = 0, err = 0, http = 0;
+  if (s == dl.seg) {   // part 1 starts on the still-open first request
+    first = InterlockedExchangePointer((PVOID *)&dl.probeReq, NULL);
+    firstCon = InterlockedExchangePointer((PVOID *)&dl.probeCon, NULL);
+  }
+  for (;;) {
+    EnterCriticalSection(&g_seglock);
+    BOOL finished = part_done(s);
+    LeaveCriticalSection(&g_seglock);
+    if (finished || dl.stop) break;
+    DWORD status = 0, err = 0, http = 0, wait = 0;
     BOOL moved = FALSE;
-    HINTERNET r = open_req(con, dl.ranges ? s->pos : -1, s->end, &status);
+    HINTERNET r;
+    if (first) { r = first; first = NULL; status = want; }
+    else r = open_req(con, dl.ranges ? s->pos : -1, -1, &status);
     if (!r) err = GetLastError();
-    else if (status != want) http = status;
-    else for (DWORD got; !dl.stop; ) {
-      if (!WinHttpReadData(r, buf, BUF_SIZE, &got)) { err = GetLastError(); break; }
-      if (!got) { if (s->end < 0) s->end = s->pos - 1; break; }       // end of an unsized body = done
-      if (s->end >= 0 && s->pos + got > s->end + 1) got = (DWORD)(s->end + 1 - s->pos);
-      OVERLAPPED o = {0};
-      o.Offset = (DWORD)s->pos; o.OffsetHigh = (DWORD)(s->pos >> 32);
-      DWORD w;
-      if (!WriteFile(f, buf, got, &w, &o) || w != got) { fail(L"Could not write to the file. Is the disk full?"); break; }
-      s->pos += got; moved = TRUE;
-      InterlockedExchangeAdd64(&dl.done, got);
-      if (s->end >= 0 && s->pos > s->end) break;
+    else if (status != want) {
+      http = status;
+      if (status == 429 || status == 503) {   // busy: the server may say how long to wait
+        DWORD sz = sizeof wait;
+        if (!WinHttpQueryHeaders(r, WINHTTP_QUERY_RETRY_AFTER | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
+                                 &wait, &sz, WINHTTP_NO_HEADER_INDEX))
+          wait = 0;
+      }
+    } else {
+      EnterCriticalSection(&g_seglock);
+      finished = part_done(s);   // taken over by the previous connection while this one was connecting
+      if (!finished) { s->live = 1; s->refused = 0; }
+      LeaveCriticalSection(&g_seglock);
+      for (DWORD got; !finished && !dl.stop; ) {
+        if (!WinHttpReadData(r, buf, BUF_SIZE, &got)) { err = GetLastError(); break; }
+        if (!got) { if (s->end < 0) s->end = s->pos - 1; break; }       // end of an unsized body = done
+        EnterCriticalSection(&g_seglock);
+        if (s->end >= 0 && s->pos + got >= s->end + 1 && dl.ranges) absorb_next(s);   // reached (or passed) the end
+        if (s->end >= 0 && s->pos + got > s->end + 1) got = (DWORD)(s->end + 1 - s->pos);
+        LeaveCriticalSection(&g_seglock);
+        OVERLAPPED o = {0};
+        o.Offset = (DWORD)s->pos; o.OffsetHigh = (DWORD)(s->pos >> 32);
+        DWORD w;
+        if (!WriteFile(f, buf, got, &w, &o) || w != got) { fail(L"Could not write to the file. Is the disk full?"); break; }
+        s->pos += got; moved = TRUE;
+        InterlockedExchangeAdd64(&dl.done, got);
+        InterlockedExchange64(&dl.lastByte, (LONG64)GetTickCount64());
+        if (part_done(s)) break;
+      }
+      EnterCriticalSection(&g_seglock);
+      s->live = 0;
+      LeaveCriticalSection(&g_seglock);
     }
     if (r) WinHttpCloseHandle(r);
-    if (dl.stop || (s->end >= 0 && s->pos > s->end)) break;
+    LOG("part %d attempt: status %lu err %lu moved %d pos %lld end %lld", (int)(s - dl.seg), status, err, moved, s->pos, s->end);
+    if (part_done(s)) { InterlockedIncrement(&dl.slots); break; }
+    if (!moved) {   // no data this attempt: let the previous connection take this part over
+      EnterCriticalSection(&g_seglock);
+      s->refused = 1;
+      LeaveCriticalSection(&g_seglock);
+    }
+    if (dl.stop) break;
     if (moved) tries = 0;
+    // A server that limits connections answers 429/503 to the extra ones. Wait while the rest of the file is still
+    // arriving (the previous connection may take this part over); give up after a minute with no data at all.
+    if ((http == 429 || http == 503) && dl.ranges) {
+      if (GetTickCount64() - (ULONGLONG)dl.lastByte > 60000) { fail_code(0, http); break; }
+      if (wait) nap(wait > 30 ? 30000 : wait * 1000);
+      else {   // retry when another part finishes and frees a slot, one waiting connection per slot (or after 30 s)
+        ULONGLONG until = GetTickCount64() + 30000;
+        while (!dl.stop && !part_done(s) && GetTickCount64() < until) {
+          LONG v = dl.slots;
+          if (v > 0 && InterlockedCompareExchange(&dl.slots, v - 1, v) == v) break;
+          Sleep(50);
+        }
+      }
+      continue;
+    }
     // Without ranges a dropped connection cannot resume part-way.
     if (++tries > MAX_TRIES || (!dl.ranges && s->pos > 0)) {
       if (err || http) fail_code(err, http); else fail(L"The server closed the connection early.");
@@ -212,6 +303,8 @@ static DWORD WINAPI seg_thread(void *p) {
     nap(500 * (tries < 10 ? tries : 10));
   }
 out:
+  if (first) WinHttpCloseHandle(first);
+  if (firstCon) WinHttpCloseHandle(firstCon);
   if (con) WinHttpCloseHandle(con);
   if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
   HeapFree(GetProcessHeap(), 0, buf);
@@ -235,29 +328,35 @@ static DWORD WINAPI run_thread(void *hwnd) {
     }
     LONG64 per = dl.total / n;
     for (int i = 0; i < n; i++) {
-      dl.seg[i].pos = i * per;
+      dl.seg[i].start = dl.seg[i].pos = i * per;
       dl.seg[i].end = (i == n - 1 ? dl.total : (i + 1) * per) - 1;
+      dl.seg[i].live = dl.seg[i].refused = 0;
     }
   } else {
-    dl.seg[0].pos = 0;
+    dl.seg[0].start = dl.seg[0].pos = 0;
     dl.seg[0].end = dl.total > 0 ? dl.total - 1 : -1;
+    dl.seg[0].live = dl.seg[0].refused = 0;
   }
   CloseHandle(f);
   dl.nseg = n;
+  dl.lastByte = (LONG64)GetTickCount64();
   for (; started < n; started++) {
     th[started] = CreateThread(NULL, 128 * 1024, seg_thread, &dl.seg[started], STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
     if (!th[started]) { fail(L"Could not start a connection thread."); break; }
   }
   if (started) WaitForMultipleObjects(started, th, TRUE, INFINITE);
+  probe_release();
   for (int i = 0; i < started; i++) CloseHandle(th[i]);
   if (!dl.stop && dl.total >= 0 && dl.done != dl.total) fail(L"The download ended before the whole file arrived.");
 done:
+  probe_release();
   if (dl.stop) DeleteFileW(dl.file);
   if (hwnd) PostMessageW(hwnd, WM_APP + 2, 0, 0);
   return 0;
 }
 
 static BOOL engine_init(void) {
+  InitializeCriticalSection(&g_seglock);
   dl.ses = WinHttpOpen(L"ULDownloadManager/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
                        WINHTTP_NO_PROXY_BYPASS, 0);
   if (!dl.ses)   // before Windows 8.1
@@ -277,7 +376,7 @@ static BOOL engine_init(void) {
 }
 
 static void engine_reset(void) {
-  dl.stop = dl.errSet = 0; dl.err[0] = 0; dl.file[0] = 0; dl.done = 0; dl.nseg = 0;
+  dl.stop = dl.errSet = dl.slots = 0; dl.err[0] = 0; dl.file[0] = 0; dl.done = 0; dl.nseg = 0;
 }
 
 #ifdef LITEDL_TEST
@@ -310,7 +409,7 @@ enum { ID_LURL = 100, ID_URL, ID_LCONN, ID_CONN, ID_MINUS, ID_PLUS, ID_GO, ID_PR
 enum { IDLE, PROBING, RUNNING };
 enum { F_CAPTION, F_BODY, F_STRONG, F_TITLE, F_ICON, F_COUNT };
 enum { DOT_IDLE, DOT_BUSY, DOT_OK, DOT_FAIL };
-#define VERSION_TEXT L"v1.0.0"
+#define VERSION_TEXT L"v1.1.0"
 #define NOCOL 0xFFFFFFFFu
 #define HEX(v) RGB(((v) >> 16) & 0xFF, ((v) >> 8) & 0xFF, (v) & 0xFF)
 
@@ -901,6 +1000,7 @@ static void probed(void) {
   of.lpstrTitle = L"Save download as";
   of.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
   if (!GetSaveFileNameW(&of)) {
+    probe_release();
     set_progress(0, FALSE);
     SetWindowTextW(g_name, L"No download yet");
     SetWindowTextW(g_detail, L"Paste a link above, choose how many connections, then press Download.");
@@ -929,7 +1029,7 @@ static void tick(void) {
   g_lastDone = done; g_lastTick = now;
   int active = 0;
   for (int i = 0; i < dl.nseg; i++)
-    if (dl.seg[i].end < 0 || dl.seg[i].pos <= dl.seg[i].end) active++;
+    if (dl.seg[i].live) active++;
   WCHAR msg[300], a[32], b[32], c[32], t[48] = L"", title[MAX_PATH + 64], pct[8];
   fmt_size((double)done, a); fmt_size(g_speed, c);
   if (dl.total > 0) {
