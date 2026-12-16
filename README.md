@@ -47,10 +47,7 @@ xychart-beta
 
 <sub>Measured 2026-12-15 from a server in Europe with a fast datacenter link, using the download engine's test build
 and [`test/bench.sh`](test/bench.sh). Runs alternated 1 and 20 connections, and every download completed in full. Times
-vary with the route and the time of day, so both runs are shown. Nearby servers are already fast over one connection
-from a datacenter, so 20 make no difference there. Far-away servers are where they pay off. Hetzner limits how often a
-client may open requests (it answers `429`): UL Download Manager keeps the first request open and lets connections that
-got in carry the parts the server refused, so 20 connections are never slower than one there.</sub>
+vary with the route and the time of day, so both runs are shown.</sub>
 
 ## Features
 
@@ -143,7 +140,7 @@ every downloaded byte:
 | Connections dropped mid-part | every part resumes; file identical |
 | Server refuses more than 4 connections (`503`) | retries until done; file identical |
 | Server allows 1 connection at a time (`429`) | completes; file identical |
-| Burst of 5 requests, then 1 per 10 s (`429`), like Hetzner | completes; file identical |
+| Burst of 5 requests, then 1 per 10 s (`429`) | completes; file identical |
 | Redirect | followed |
 | `404` | reported as "The server replied HTTP 404."; no file left behind |
 | UTF-8 file name in `Content-Disposition` | `résumé.pdf` |
