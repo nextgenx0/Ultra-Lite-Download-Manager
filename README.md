@@ -6,7 +6,7 @@
 
 **An ultra-lite download manager for Windows that splits a file across up to 50 connections.**
 
-One 261 KB `.exe`. No installer, no runtime, no dependencies, no telemetry.
+It is a single 261 KB `.exe` with no installer, runtime or dependencies, and it sends no telemetry.
 
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0A5AD8)](#requirements)
 [![Size](https://img.shields.io/badge/exe-261%20KB-3BD11F)](#download)
@@ -46,31 +46,31 @@ xychart-beta
 ```
 
 <sub>Measured 2026-12-15 from a server in Europe with a fast datacenter link, using the download engine's test build
-and [`test/bench.sh`](test/bench.sh). Runs alternated 1 and 20 connections; every download completed in full. Times
+and [`test/bench.sh`](test/bench.sh). Runs alternated 1 and 20 connections, and every download completed in full. Times
 vary with the route and the time of day, so both runs are shown. Nearby servers are already fast over one connection
-from a datacenter, so 20 make no difference there; far-away servers are where they pay off. Hetzner limits how often a
+from a datacenter, so 20 make no difference there. Far-away servers are where they pay off. Hetzner limits how often a
 client may open requests (it answers `429`): UL Download Manager keeps the first request open and lets connections that
 got in carry the parts the server refused, so 20 connections are never slower than one there.</sub>
 
 ## Features
 
-- **1 to 50 connections**, 20 by default. Small files use fewer, as no part is smaller than 256 KB.
-- **Picks the file name** from the server (`Content-Disposition`, including UTF-8 names such as `résumé.pdf`) or the
-  link, then shows the normal Windows *Save as* dialog, starting in your Downloads folder.
-- **Copes with servers that limit connections.** When a server turns some connections away (`429`, `503`), the
-  connections it accepted carry on into those parts on the same stream, with no extra requests.
-- **Keeps going when connections drop.** Each part resumes from its last byte, up to 8 tries with back-off, so a flaky
-  server or a `503 busy` does not end the download.
-- **Works with any server.** If a server cannot send parts, it falls back to one connection and says so. Downloads with
-  no stated size work too.
-- **Live progress**: percentage, size, speed, active connections and time left; the percentage is in the window title
-  and the taskbar button flashes when a download finishes in the background.
-- **Never leaves junk behind.** Cancelling, a failed download or closing mid-download deletes the partial file.
-- **Follows Windows**: light and dark mode, high contrast with system colours, and sharp at every display scale
-  (per-monitor DPI).
-- **Keyboard first**: Enter downloads, Esc cancels, Alt+U and Alt+C jump to the fields, Up/Down/Page Up/Page Down or the
-  mouse wheel change the connection count.
-- **Screen reader friendly**: every control has a name and the progress bar reports its value.
+- 1 to 50 connections, 20 by default. Small files use fewer, as no part is smaller than 256 KB.
+- The file name comes from the server (`Content-Disposition`, including UTF-8 names such as `résumé.pdf`) or the
+  link. The normal Windows *Save as* dialog then opens in your Downloads folder.
+- When a server limits connections and turns some away (`429`, `503`), the connections it accepted carry on into
+  those parts on the same stream, with no extra requests.
+- When a connection drops, its part resumes from its last byte, up to 8 tries with back-off, so a flaky server or a
+  `503 busy` does not end the download.
+- If a server cannot send parts, the app falls back to one connection and says so. Downloads with no stated size work
+  too.
+- Progress shows the percentage, size, speed, active connections and time left. The percentage is also in the window
+  title, and the taskbar button flashes when a download finishes in the background.
+- Cancelling, a failed download or closing mid-download deletes the partial file.
+- The window follows Windows: light and dark mode, high contrast with system colours, and it stays sharp at every
+  display scale (per-monitor DPI).
+- Everything works from the keyboard: Enter downloads, Esc cancels, Alt+U and Alt+C jump to the fields, and Up/Down,
+  Page Up/Page Down or the mouse wheel change the connection count.
+- Screen readers get a name for every control, and the progress bar reports its value.
 
 
 ## Download
@@ -108,15 +108,15 @@ Windows 10 (version 1607 or later) or Windows 11, 64-bit.
                                                         turned that part's connection away
 ```
 
-- Plain **C and the Win32 API**: one source file, [`litedl.c`](litedl.c), about 1,300 lines.
-- Networking is Windows' own **WinHTTP**: HTTPS, redirects, system proxy settings and TLS 1.2/1.3 come from Windows.
-- The file is created at full size as a **sparse file**, so a part far into the file never waits for Windows to fill
+- It is plain C and the Win32 API in one source file, [`litedl.c`](litedl.c), about 1,300 lines.
+- Networking is Windows' own WinHTTP, so HTTPS, redirects, system proxy settings and TLS 1.2/1.3 come from Windows.
+- The file is created at full size as a sparse file, so a part far into the file never waits for Windows to fill
   the gap with zeros.
-- Each connection runs on its own thread with its own file handle and writes with positional I/O; progress is one
+- Each connection runs on its own thread with its own file handle and writes with positional I/O. Progress is one
   atomic counter that the window reads twice a second.
-- The window is drawn with GDI+ for smooth rounded shapes; colours come from the app icon and switch with the Windows
+- The window is drawn with GDI+ for smooth rounded shapes. Its colours come from the app icon and switch with the Windows
   theme.
-- Statically linked with mingw-w64: the exe only uses DLLs that ship with Windows.
+- It is statically linked with mingw-w64, so the exe only uses DLLs that ship with Windows.
 
 ## Build from source
 
@@ -153,8 +153,8 @@ public test file, and takes the screenshot in this README.
 
 ## Be polite
 
-More connections are not free for the server. Some servers limit or temporarily block clients that open many at once;
-if downloads start failing, use fewer. 4 to 8 is often plenty, and 1 is right for servers that ask for it.
+More connections are not free for the server. Some servers limit or temporarily block clients that open many at once.
+If downloads start failing, use fewer. 4 to 8 is often plenty, and 1 is right for servers that ask for it.
 
 ## License
 
